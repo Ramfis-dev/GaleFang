@@ -68,6 +68,8 @@ export class PlayerController {
   private currentLean = 0;
   private currentBank = 0;
   private currentBob = 0;
+  private currentTurnFactor = 0;
+  private isPlaceholderModel = true;
 
   private readonly scene: THREE.Scene;
 
@@ -83,10 +85,10 @@ export class PlayerController {
     this.root.add(this.visualRoot);
 
     // Attach default placeholder white box with unmistakable blue +Z front marker
-    this.setModel(this.createPlaceholderModel());
+    this.modelContainer.add(this.createPlaceholderModel());
 
     // Soft grounded contact shadow that stays at y = 0.02 while jumping
-    const shadowGeo = new THREE.CircleGeometry(0.68, 24);
+    const shadowGeo = new THREE.CircleGeometry(0.82, 24);
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = new THREE.MeshBasicMaterial({
       color: 0x0f1f14,
@@ -96,6 +98,7 @@ export class PlayerController {
     });
     this.contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
     this.contactShadow.position.y = 0.02;
+    this.contactShadow.scale.set(0.85, 1, 1.32);
     this.root.add(this.contactShadow);
 
     this.scene.add(this.root);
@@ -131,6 +134,14 @@ export class PlayerController {
     return Math.hypot(this.velocity.x, this.velocity.z);
   }
 
+  public get verticalVelocity(): number {
+    return this.velocity.y;
+  }
+
+  public get turnFactor(): number {
+    return this.currentTurnFactor;
+  }
+
   public get isGrounded(): boolean {
     return this.grounded;
   }
@@ -144,14 +155,15 @@ export class PlayerController {
   }
 
   /**
-   * Replaces the active character mesh (used in Step 2 to swap in a rigged wolf GLB).
-   * Expected orientation: model faces +Z, feet sit on y = 0.
+   * Replaces the active character mesh (used in Step 2 to swap in the wolf rig
+   * or a future rigged GLB). Expected orientation: model faces +Z, feet sit on y = 0.
    */
   public setModel(model: THREE.Object3D): void {
     while (this.modelContainer.children.length > 0) {
       this.modelContainer.remove(this.modelContainer.children[0]);
     }
     this.modelContainer.add(model);
+    this.isPlaceholderModel = false;
   }
 
   public update(dt: number, input: InputState, cameraYaw: number): void {
@@ -228,7 +240,11 @@ export class PlayerController {
       this.grounded = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
-      this.scaleCurrent.set(0.86, 1.22, 0.86);
+      if (this.isPlaceholderModel) {
+        this.scaleCurrent.set(0.86, 1.22, 0.86);
+      } else {
+        this.scaleCurrent.set(0.92, 1.10, 0.92);
+      }
       this.spawnDustBurst(4, 2.8, 0.75);
     }
 
@@ -255,7 +271,11 @@ export class PlayerController {
     if (this.root.position.y <= 0) {
       this.root.position.y = 0;
       if (!wasGrounded && this.velocity.y < -3.5) {
-        this.scaleCurrent.set(1.18, 0.78, 1.18);
+        if (this.isPlaceholderModel) {
+          this.scaleCurrent.set(1.18, 0.78, 1.18);
+        } else {
+          this.scaleCurrent.set(1.10, 0.88, 1.10);
+        }
         this.spawnDustBurst(5, 3.2, 0.85);
       }
       this.velocity.y = 0;
@@ -264,17 +284,18 @@ export class PlayerController {
       this.grounded = false;
     }
 
-    // Keep contact shadow planted at ground level and scale/fade with altitude
+    // Keep contact shadow planted at ground level with elongated quadruped footprint
     const height = Math.max(0, this.root.position.y);
     this.contactShadow.position.y = 0.02 - height;
     const shadowScale = Math.max(0.45, 1 - height * 0.09);
-    this.contactShadow.scale.setScalar(shadowScale);
+    this.contactShadow.scale.set(0.85 * shadowScale, 1, 1.32 * shadowScale);
     const shadowMat = this.contactShadow.material as THREE.MeshBasicMaterial;
     shadowMat.opacity = Math.max(0.08, 0.34 - height * 0.045);
 
-    // Procedural animation feel (stride bob, forward lean, turn bank, squash-stretch recovery)
+    // Procedural animation feel (shared banking/turnFactor + placeholder-only bob/pitch)
     const speed = this.speed;
     const speedNorm = Math.min(1.4, speed / WALK_SPEED);
+    const targetTurnFactor = THREE.MathUtils.clamp(yawError * Math.min(1, speedNorm), -1, 1);
     const targetLean = this.grounded ? (this.dashing ? 0.16 : speedNorm * 0.07) : THREE.MathUtils.clamp(-this.velocity.y * 0.015, -0.14, 0.16);
     const targetBank = this.grounded ? THREE.MathUtils.clamp(-yawError * 0.18 * Math.min(1, speedNorm), -0.2, 0.2) : 0;
 
@@ -286,6 +307,7 @@ export class PlayerController {
 
     const targetBob = this.grounded && speed > 0.6 ? Math.abs(Math.sin(this.runCycle)) * (this.dashing ? 0.1 : 0.055) : 0;
     const animAlpha = 1 - Math.exp(-16 * dt);
+    this.currentTurnFactor = THREE.MathUtils.lerp(this.currentTurnFactor, targetTurnFactor, animAlpha);
     this.currentLean = THREE.MathUtils.lerp(this.currentLean, targetLean, animAlpha);
     this.currentBank = THREE.MathUtils.lerp(this.currentBank, targetBank, animAlpha);
     this.currentBob = THREE.MathUtils.lerp(this.currentBob, targetBob, animAlpha);
@@ -293,8 +315,9 @@ export class PlayerController {
     const scaleAlpha = 1 - Math.exp(-14 * dt);
     this.scaleCurrent.lerp(this.scaleTarget, scaleAlpha);
 
-    this.visualRoot.position.y = this.currentBob;
-    this.visualRoot.rotation.x = this.currentLean;
+    // Skip box-specific bob/pitch when an articulated custom model drives its own motion
+    this.visualRoot.position.y = this.isPlaceholderModel ? this.currentBob : 0;
+    this.visualRoot.rotation.x = this.isPlaceholderModel ? this.currentLean : 0;
     this.visualRoot.rotation.z = this.currentBank;
     this.visualRoot.scale.copy(this.scaleCurrent);
 
@@ -438,9 +461,9 @@ export class PlayerController {
     puff.startScale = scale * (0.7 + Math.random() * 0.4);
     puff.mesh.visible = true;
     puff.mesh.position.set(
-      this.root.position.x + backX * 0.55 + (Math.random() - 0.5) * spread * 2,
+      this.root.position.x + backX * 0.78 + (Math.random() - 0.5) * spread * 2,
       0.14,
-      this.root.position.z + backZ * 0.55 + (Math.random() - 0.5) * spread * 2,
+      this.root.position.z + backZ * 0.78 + (Math.random() - 0.5) * spread * 2,
     );
     puff.mesh.scale.setScalar(puff.startScale);
     puff.velocity.set(

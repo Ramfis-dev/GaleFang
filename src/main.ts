@@ -5,6 +5,7 @@ import { PlayerController } from './core/controller';
 import { ThirdPersonCamera } from './core/camera';
 import { InputManager, type InputSource } from './core/input';
 import { TouchPad } from './ui/touchPad';
+import { createWolfModel } from './scene/wolf';
 
 interface HudRefs {
   speedValue: HTMLSpanElement;
@@ -41,7 +42,7 @@ function createHud(container: HTMLElement): HudRefs {
     <div class="hud-brand">
       <div class="hud-title-row">
         <h1 class="hud-title">GaleFang</h1>
-        <span class="hud-step-tag">STEP 1</span>
+        <span class="hud-step-tag">STEP 2</span>
       </div>
       <div class="hud-telemetry" aria-live="polite">
         <span class="hud-speed">
@@ -94,7 +95,7 @@ function createHud(container: HTMLElement): HudRefs {
       <dt>DualSense</dt>
       <dd>左スティック：移動<br />右スティック：カメラ回転<br />×：ジャンプ　R2 / R1：ダッシュ</dd>
     </dl>
-    <p class="help-note">青い目印のある面が進行方向（+Z）です。四方のゲート（75m先）を目指して走ってみてください。</p>
+    <p class="help-note">四方のゲート（75m先）を目指して草原を駆け回ってみてください。</p>
   `;
 
   container.append(hud, helpPanel);
@@ -149,6 +150,8 @@ function bootstrap(): void {
     window.innerWidth / Math.max(1, window.innerHeight),
   );
   const player = new PlayerController(scene);
+  const wolf = createWolfModel();
+  player.setModel(wolf.root);
   const touchPad = new TouchPad(app);
   const inputManager = new InputManager(canvas, touchPad);
   const hud = createHud(app);
@@ -218,6 +221,13 @@ function bootstrap(): void {
     const input = inputManager.update(dt);
     cameraRig.applyLook(input.lookX, input.lookY);
     player.update(dt, input, cameraRig.getYaw());
+    wolf.update(dt, {
+      speed: player.speed,
+      verticalVelocity: player.verticalVelocity,
+      isGrounded: player.isGrounded,
+      isDashing: player.isDashing,
+      turnFactor: player.turnFactor,
+    });
     cameraRig.update(dt, player.position, player.isDashing, input);
     world.update(dt, player.position);
 
@@ -270,6 +280,7 @@ function bootstrap(): void {
     screen.orientation?.removeEventListener('change', handleResize);
     inputManager.dispose();
     touchPad.dispose();
+    wolf.dispose();
     player.dispose();
     world.dispose();
     renderer.dispose();
