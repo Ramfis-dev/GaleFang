@@ -24,6 +24,8 @@ export class ThirdPersonCamera {
   private currentDistance = BASE_DISTANCE;
   private manualLookCooldown = 0;
 
+  private pivotOffsetY = 1.25;
+  private targetPivotOffsetY = 1.25;
   private readonly smoothedPivot = new THREE.Vector3(0, PIVOT_OFFSET_Y, 0);
   private readonly desiredPivot = new THREE.Vector3();
 
@@ -35,6 +37,10 @@ export class ThirdPersonCamera {
 
   public getYaw(): number {
     return this.currentYaw;
+  }
+
+  public setPivotOffsetY(offsetY: number): void {
+    this.targetPivotOffsetY = offsetY;
   }
 
   public applyLook(lookX: number, lookY: number): void {
@@ -72,6 +78,7 @@ export class ThirdPersonCamera {
 
     this.currentYaw += (this.targetYaw - this.currentYaw) * angleAlpha;
     this.currentPitch += (this.targetPitch - this.currentPitch) * angleAlpha;
+    this.pivotOffsetY += (this.targetPivotOffsetY - this.pivotOffsetY) * zoomAlpha;
 
     const targetDistance = isDashing ? DASH_DISTANCE : BASE_DISTANCE;
     this.currentDistance += (targetDistance - this.currentDistance) * zoomAlpha;
@@ -83,7 +90,7 @@ export class ThirdPersonCamera {
       this.camera.updateProjectionMatrix();
     }
 
-    this.desiredPivot.set(targetPos.x, targetPos.y + PIVOT_OFFSET_Y, targetPos.z);
+    this.desiredPivot.set(targetPos.x, targetPos.y + this.pivotOffsetY, targetPos.z);
     this.smoothedPivot.lerp(this.desiredPivot, pivotAlpha);
 
     const cosPitch = Math.cos(this.currentPitch);

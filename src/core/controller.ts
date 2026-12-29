@@ -70,6 +70,8 @@ export class PlayerController {
   private currentBob = 0;
   private currentTurnFactor = 0;
   private isPlaceholderModel = true;
+  private shadowScaleX = 0.85;
+  private shadowScaleZ = 1.32;
 
   private readonly scene: THREE.Scene;
 
@@ -98,7 +100,7 @@ export class PlayerController {
     });
     this.contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
     this.contactShadow.position.y = 0.02;
-    this.contactShadow.scale.set(0.85, 1, 1.32);
+    this.contactShadow.scale.set(this.shadowScaleX, 1, this.shadowScaleZ);
     this.root.add(this.contactShadow);
 
     this.scene.add(this.root);
@@ -154,13 +156,35 @@ export class PlayerController {
     return this.currentYaw;
   }
 
+  public setShadowShape(scaleX: number, scaleZ: number): void {
+    this.shadowScaleX = scaleX;
+    this.shadowScaleZ = scaleZ;
+  }
+
   /**
-   * Replaces the active character mesh (used in Step 2 to swap in the wolf rig
+   * Replaces the active character mesh (used to swap between Wolf and Omegamon
    * or a future rigged GLB). Expected orientation: model faces +Z, feet sit on y = 0.
    */
   public setModel(model: THREE.Object3D): void {
     while (this.modelContainer.children.length > 0) {
-      this.modelContainer.remove(this.modelContainer.children[0]);
+      const existing = this.modelContainer.children[0];
+      if (this.isPlaceholderModel) {
+        const geos = new Set<THREE.BufferGeometry>();
+        const mats = new Set<THREE.Material>();
+        existing.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            geos.add(obj.geometry);
+            if (Array.isArray(obj.material)) {
+              obj.material.forEach((m) => mats.add(m));
+            } else {
+              mats.add(obj.material);
+            }
+          }
+        });
+        geos.forEach((g) => g.dispose());
+        mats.forEach((m) => m.dispose());
+      }
+      this.modelContainer.remove(existing);
     }
     this.modelContainer.add(model);
     this.isPlaceholderModel = false;
@@ -284,11 +308,15 @@ export class PlayerController {
       this.grounded = false;
     }
 
-    // Keep contact shadow planted at ground level with elongated quadruped footprint
+    // Keep contact shadow planted at ground level with active model footprint
     const height = Math.max(0, this.root.position.y);
     this.contactShadow.position.y = 0.02 - height;
     const shadowScale = Math.max(0.45, 1 - height * 0.09);
-    this.contactShadow.scale.set(0.85 * shadowScale, 1, 1.32 * shadowScale);
+    this.contactShadow.scale.set(
+      this.shadowScaleX * shadowScale,
+      1,
+      this.shadowScaleZ * shadowScale,
+    );
     const shadowMat = this.contactShadow.material as THREE.MeshBasicMaterial;
     shadowMat.opacity = Math.max(0.08, 0.34 - height * 0.045);
 

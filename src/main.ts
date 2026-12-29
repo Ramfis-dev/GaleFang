@@ -5,22 +5,43 @@ import { PlayerController } from './core/controller';
 import { ThirdPersonCamera } from './core/camera';
 import { InputManager, type InputSource } from './core/input';
 import { TouchPad } from './ui/touchPad';
-import { createWolfModel } from './scene/wolf';
+import { createWolfModel, type WolfAnimationState } from './scene/wolf';
+import { createEnvironmentMap } from './scene/env';
+import { loadOmegamonModel } from './scene/omegamon';
+
+type CharacterMode = 'wolf' | 'omegamon';
+
+interface ActiveCharacterRig {
+  readonly root: THREE.Group;
+  update(dt: number, state: WolfAnimationState): void;
+  dispose(): void;
+}
 
 interface HudRefs {
+  modelTag: HTMLSpanElement;
   speedValue: HTMLSpanElement;
   statePill: HTMLSpanElement;
   sourcePill: HTMLSpanElement;
+  modelToggleBtn: HTMLButtonElement;
+  modelToggleLabel: HTMLSpanElement;
   touchToggleBtn: HTMLButtonElement;
   helpToggleBtn: HTMLButtonElement;
   fullscreenBtn: HTMLButtonElement;
   helpPanel: HTMLElement;
+  loadGlbBtn: HTMLButtonElement;
+  glbFileInput: HTMLInputElement;
+  glbStatus: HTMLSpanElement;
 }
 
 const SOURCE_LABELS: Record<InputSource, string> = {
   keyboard: 'KB',
   touch: 'TOUCH',
   gamepad: 'PAD',
+};
+
+const MODEL_LABELS: Record<CharacterMode, string> = {
+  wolf: 'WOLF',
+  omegamon: 'OMEGAMON',
 };
 
 function renderWebglFallback(container: HTMLElement, errorMessage: string): void {
@@ -42,7 +63,7 @@ function createHud(container: HTMLElement): HudRefs {
     <div class="hud-brand">
       <div class="hud-title-row">
         <h1 class="hud-title">GaleFang</h1>
-        <span class="hud-step-tag">STEP 2</span>
+        <span class="hud-step-tag" id="hud-model-tag">WOLF</span>
       </div>
       <div class="hud-telemetry" aria-live="polite">
         <span class="hud-speed">
@@ -55,6 +76,15 @@ function createHud(container: HTMLElement): HudRefs {
       </div>
     </div>
     <nav class="hud-actions" aria-label="表示設定">
+      <button type="button" class="hud-btn" id="btn-toggle-model" title="モデル切替 (M)" aria-label="モデル切替">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M17 2l4 4-4 4"/>
+          <path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+          <path d="M7 22l-4-4 4-4"/>
+          <path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+        </svg>
+        <span class="hud-btn-label" id="btn-toggle-model-label">Omegamon</span>
+      </button>
       <button type="button" class="hud-btn" id="btn-toggle-touch" title="タッチ操作UIの表示切替" aria-label="タッチ操作UIの表示切替">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="6" width="18" height="12" rx="4"/>
@@ -87,7 +117,7 @@ function createHud(container: HTMLElement): HudRefs {
     <h2 class="help-title">操作ガイド</h2>
     <dl class="help-grid">
       <dt>キーボード</dt>
-      <dd>WASD / 矢印：移動<br />Shift：ダッシュ<br />Space：ジャンプ</dd>
+      <dd>WASD / 矢印：移動<br />Shift：ダッシュ<br />Space：ジャンプ<br />M：モデル切替</dd>
       <dt>マウス</dt>
       <dd>左ドラッグ：カメラ回転</dd>
       <dt>タッチ</dt>
@@ -95,19 +125,30 @@ function createHud(container: HTMLElement): HudRefs {
       <dt>DualSense</dt>
       <dd>左スティック：移動<br />右スティック：カメラ回転<br />×：ジャンプ　R2 / R1：ダッシュ</dd>
     </dl>
-    <p class="help-note">四方のゲート（75m先）を目指して草原を駆け回ってみてください。</p>
+    <div class="help-actions">
+      <button type="button" class="help-btn" id="btn-load-glb">GLB読込</button>
+      <input type="file" id="input-glb-file" accept=".glb,.gltf" hidden />
+      <span class="help-status" id="glb-status"></span>
+    </div>
+    <p class="help-note">四方のゲート（75m先）を目指して草原を駆け回ってみてください。Wolf / Omegamon 切替時に旧モデルの GPU リソースを解放します。</p>
   `;
 
   container.append(hud, helpPanel);
 
   return {
+    modelTag: hud.querySelector('#hud-model-tag') as HTMLSpanElement,
     speedValue: hud.querySelector('#hud-speed-value') as HTMLSpanElement,
     statePill: hud.querySelector('#hud-state-pill') as HTMLSpanElement,
     sourcePill: hud.querySelector('#hud-source-pill') as HTMLSpanElement,
+    modelToggleBtn: hud.querySelector('#btn-toggle-model') as HTMLButtonElement,
+    modelToggleLabel: hud.querySelector('#btn-toggle-model-label') as HTMLSpanElement,
     touchToggleBtn: hud.querySelector('#btn-toggle-touch') as HTMLButtonElement,
     helpToggleBtn: hud.querySelector('#btn-toggle-help') as HTMLButtonElement,
     fullscreenBtn: hud.querySelector('#btn-fullscreen') as HTMLButtonElement,
     helpPanel,
+    loadGlbBtn: helpPanel.querySelector('#btn-load-glb') as HTMLButtonElement,
+    glbFileInput: helpPanel.querySelector('#input-glb-file') as HTMLInputElement,
+    glbStatus: helpPanel.querySelector('#glb-status') as HTMLSpanElement,
   };
 }
 
@@ -145,19 +186,133 @@ function bootstrap(): void {
   renderer.toneMappingExposure = 1.05;
 
   const scene = new THREE.Scene();
+
+  // Generate shared PMREM environment map once and reuse across all model switches
+  const envMap = createEnvironmentMap(renderer);
+  scene.environment = envMap.texture;
+  scene.environmentIntensity = 0.45;
+
   const world = createWorld(scene);
   const cameraRig = new ThirdPersonCamera(
     window.innerWidth / Math.max(1, window.innerHeight),
   );
   const player = new PlayerController(scene);
-  const wolf = createWolfModel();
-  player.setModel(wolf.root);
   const touchPad = new TouchPad(app);
   const inputManager = new InputManager(canvas, touchPad);
   const hud = createHud(app);
 
+  // Initial active character rig (Wolf)
+  let currentMode: CharacterMode = 'wolf';
+  let activeRig: ActiveCharacterRig = createWolfModel();
+  player.setModel(activeRig.root);
+  player.setShadowShape(0.85, 1.32);
+  cameraRig.setPivotOffsetY(1.25);
+
+  let switchToken = 0;
+
+  const syncModelHud = (mode: CharacterMode, loading: boolean): void => {
+    hud.modelTag.textContent = MODEL_LABELS[mode];
+    hud.modelToggleBtn.disabled = loading;
+    hud.loadGlbBtn.disabled = loading;
+    hud.modelToggleBtn.classList.toggle('is-active', mode === 'omegamon');
+    if (loading) {
+      hud.modelToggleLabel.textContent = 'Loading...';
+    } else {
+      hud.modelToggleLabel.textContent = mode === 'wolf' ? 'Omegamon' : 'Wolf';
+    }
+  };
+
+  const switchCharacter = async (
+    nextMode: CharacterMode,
+    options?: { customUrl?: string; label?: string; revokeUrlOnDispose?: boolean },
+  ): Promise<void> => {
+    const token = ++switchToken;
+    syncModelHud(currentMode, true);
+
+    try {
+      let nextRig: ActiveCharacterRig;
+      if (nextMode === 'wolf') {
+        nextRig = createWolfModel();
+        hud.glbStatus.textContent = '';
+      } else {
+        const omegamon = await loadOmegamonModel({
+          url: options?.customUrl,
+          envMap: envMap.texture,
+          revokeUrlOnDispose: options?.revokeUrlOnDispose,
+        });
+        if (token !== switchToken) {
+          omegamon.dispose();
+          return;
+        }
+        nextRig = omegamon;
+        hud.glbStatus.textContent =
+          `${options?.label ?? 'omegamon.glb'} (bones:${omegamon.stats.capeBoneCount})`;
+      }
+
+      if (token !== switchToken) {
+        nextRig.dispose();
+        return;
+      }
+
+      const previousRig = activeRig;
+      activeRig = nextRig;
+      currentMode = nextMode;
+
+      player.setModel(activeRig.root);
+      if (nextMode === 'wolf') {
+        player.setShadowShape(0.85, 1.32);
+        cameraRig.setPivotOffsetY(1.25);
+      } else {
+        player.setShadowShape(1.05, 1.05);
+        cameraRig.setPivotOffsetY(1.45);
+      }
+
+      // Immediately release GPU resources of the outgoing model
+      previousRig.dispose();
+      syncModelHud(currentMode, false);
+    } catch (err) {
+      if (token !== switchToken) return;
+      const msg = err instanceof Error ? err.message : '読込エラー';
+      hud.glbStatus.textContent = `GLB読込失敗: ${msg}`;
+      console.error('Failed to switch character model:', err);
+      syncModelHud(currentMode, false);
+    }
+  };
+
+  syncModelHud(currentMode, false);
+
   // Sync initial Touch button state
   hud.touchToggleBtn.classList.toggle('is-active', touchPad.isVisible());
+
+  hud.modelToggleBtn.addEventListener('click', () => {
+    if (hud.modelToggleBtn.disabled) return;
+    void switchCharacter(currentMode === 'wolf' ? 'omegamon' : 'wolf');
+  });
+
+  hud.loadGlbBtn.addEventListener('click', () => {
+    if (hud.loadGlbBtn.disabled) return;
+    hud.glbFileInput.click();
+  });
+
+  hud.glbFileInput.addEventListener('change', () => {
+    const file = hud.glbFileInput.files?.[0];
+    hud.glbFileInput.value = '';
+    if (!file) return;
+    const blobUrl = URL.createObjectURL(file);
+    void switchCharacter('omegamon', {
+      customUrl: blobUrl,
+      label: file.name,
+      revokeUrlOnDispose: true,
+    });
+  });
+
+  const onModelHotkey = (e: KeyboardEvent): void => {
+    if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (hud.modelToggleBtn.disabled) return;
+      void switchCharacter(currentMode === 'wolf' ? 'omegamon' : 'wolf');
+    }
+  };
+  window.addEventListener('keydown', onModelHotkey);
 
   hud.touchToggleBtn.addEventListener('click', () => {
     const nextVisible = !touchPad.isVisible();
@@ -221,7 +376,7 @@ function bootstrap(): void {
     const input = inputManager.update(dt);
     cameraRig.applyLook(input.lookX, input.lookY);
     player.update(dt, input, cameraRig.getYaw());
-    wolf.update(dt, {
+    activeRig.update(dt, {
       speed: player.speed,
       verticalVelocity: player.verticalVelocity,
       isGrounded: player.isGrounded,
@@ -275,14 +430,18 @@ function bootstrap(): void {
   // Clean shutdown on page unload / HMR
   const cleanup = (): void => {
     cancelAnimationFrame(rafId);
+    switchToken += 1;
+    window.removeEventListener('keydown', onModelHotkey);
     window.removeEventListener('resize', handleResize);
     window.visualViewport?.removeEventListener('resize', handleResize);
     screen.orientation?.removeEventListener('change', handleResize);
     inputManager.dispose();
     touchPad.dispose();
-    wolf.dispose();
+    activeRig.dispose();
     player.dispose();
     world.dispose();
+    scene.environment = null;
+    envMap.dispose();
     renderer.dispose();
   };
 
